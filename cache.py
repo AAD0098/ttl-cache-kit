@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from concurrent.futures import Future
 from types import MappingProxyType
 from contextlib import contextmanager
 from functools import wraps
@@ -32,6 +33,7 @@ class TTLCache:
         self._clock = clock
         self._entries: OrderedDict[object, tuple[Any, float]] = OrderedDict()
         self._lock = threading.RLock()
+        self._loading: dict[object, tuple[int, Future]] = {}
         self.reset_stats()
 
     def reset_stats(self):
@@ -121,11 +123,34 @@ class TTLCache:
 
     def get_or_load(self, key: str, loader: Callable[[], Any], ttl: float | None = None) -> Any:
         sentinel = object()
-        cached = self.get(key, default=sentinel)
-        if cached is not sentinel:
-            return cached
-        value = loader()
-        self.set(key, value, ttl=ttl)
+        with self._lock:
+            cached = self.get(key, default=sentinel)
+            if cached is not sentinel:
+                return cached
+            pending = self._loading.get(key)
+            if pending is None:
+                future = Future()
+                self._loading[key] = (threading.get_ident(), future)
+            else:
+                owner, future = pending
+                if owner == threading.get_ident():
+                    raise RuntimeError("Recursive load of the same cache key")
+
+        # Neither waiting nor calling user code should block unrelated keys.
+        if pending is not None:
+            return future.result()
+
+        try:
+            value = loader()
+            self.set(key, value, ttl=ttl)
+        except BaseException as exc:
+            with self._lock:
+                del self._loading[key]
+                future.set_exception(exc)
+            raise
+        with self._lock:
+            del self._loading[key]
+            future.set_result(value)
         return value
 
     def _clear_function(self, scope):
