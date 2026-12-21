@@ -11,6 +11,14 @@ TTL and result. A failed load raises the same error for waiting callers and
 can be retried. Different keys can load concurrently. Avoid circular loader
 dependencies. A loader that requests its own missing key raises `RuntimeError`.
 
+A loader returning `None` is retried on the next miss by default. To avoid
+repeated lookups for missing records, use
+`cache.get_or_load("user:42", lookup, ttl=60, negative_ttl=5)`.
+This stores `None` for five seconds and other results (including zero and
+`False`) for sixty. A zero or negative `negative_ttl` disables storing new
+negative results. Existing entries keep their original expiry. Concurrent
+callers share the first caller's result even when it isn't stored.
+
 ## Run Tests
 
 ```bash

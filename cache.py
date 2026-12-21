@@ -121,7 +121,15 @@ class TTLCache:
             self._counts["invalidations"] += len(keys)
             return len(keys)
 
-    def get_or_load(self, key: str, loader: Callable[[], Any], ttl: float | None = None) -> Any:
+    def get_or_load(
+        self,
+        key: str,
+        loader: Callable[[], Any],
+        ttl: float | None = None,
+        *,
+        negative_ttl: float | None = None,
+    ) -> Any:
+        """Share a load on miss. Only a positive negative_ttl stores a loaded None."""
         sentinel = object()
         with self._lock:
             cached = self.get(key, default=sentinel)
@@ -142,7 +150,10 @@ class TTLCache:
 
         try:
             value = loader()
-            self.set(key, value, ttl=ttl)
+            if value is not None:
+                self.set(key, value, ttl=ttl)
+            elif negative_ttl is not None and negative_ttl > 0:
+                self.set(key, None, ttl=negative_ttl)
         except BaseException as exc:
             with self._lock:
                 del self._loading[key]
