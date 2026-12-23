@@ -19,6 +19,14 @@ This stores `None` for five seconds and other results (including zero and
 negative results. Existing entries keep their original expiry. Concurrent
 callers share the first caller's result even when it isn't stored.
 
+## Refresh an entry
+
+`cache.touch("user:42", ttl=30)` returns `True` and sets a live entry's
+deadline to 30 seconds from now. The value (including cached `None`), LRU
+position and hit/miss counts stay unchanged. Missing or expired keys return
+`False`. An expired entry is removed and counted once. A nonpositive or
+nonfinite TTL raises `ValueError` without changing the entry.
+
 ## Run Tests
 
 ```bash
