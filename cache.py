@@ -92,6 +92,23 @@ class TTLCache:
             self._entries[key] = (value, expires_at)
             self._entries.move_to_end(key)
 
+    def touch(self, key: str, ttl: float) -> bool:
+        """Reset a live entry's deadline without changing its value or LRU position."""
+        if not math.isfinite(ttl) or ttl <= 0:
+            raise ValueError("ttl must be finite and positive")
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return False
+            value, expires_at = entry
+            now = self._clock()
+            if now >= expires_at:
+                del self._entries[key]
+                self._counts["expirations"] += 1
+                return False
+            self._entries[key] = (value, now + ttl)
+            return True
+
     def get(self, key: str, default: Any = None) -> Any:
         with self._lock:
             entry = self._entries.get(key)

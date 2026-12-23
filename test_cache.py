@@ -18,6 +18,51 @@ class FakeClock:
 
 
 class TestTTLCache(unittest.TestCase):
+    def test_touch_resets_deadline_from_now_and_preserves_identity(self):
+        clock = FakeClock()
+        cache = TTLCache(clock=clock)
+        value = object()
+        cache.set("key", value, ttl=5)
+        clock.advance(4)
+        self.assertTrue(cache.touch("key", 3))
+        clock.advance(2)
+        self.assertIs(cache.get("key"), value)
+        clock.advance(1)
+        self.assertIsNone(cache.get("key"))
+
+    def test_touch_does_not_revive_or_count_lookups(self):
+        clock = FakeClock()
+        cache = TTLCache(clock=clock)
+        self.assertFalse(cache.touch("missing", 5))
+        cache.set("key", None, ttl=2)
+        self.assertTrue(cache.touch("key", 1))
+        clock.advance(1)
+        self.assertFalse(cache.touch("key", 5))
+        self.assertFalse(cache.touch("key", 5))
+        stats = cache.stats()
+        self.assertEqual((stats["size"], stats["expirations"]), (0, 1))
+        self.assertEqual((stats["hits"], stats["misses"]), (0, 0))
+
+    def test_touch_preserves_eviction_order(self):
+        cache = TTLCache(max_size=2, clock=FakeClock())
+        cache.set("a", 1)
+        cache.set("b", 2)
+        self.assertTrue(cache.touch("a", 120))
+        cache.set("c", 3)
+        self.assertIsNone(cache.get("a"))
+        self.assertEqual(cache.get("b"), 2)
+
+    def test_invalid_touch_leaves_deadline_unchanged(self):
+        clock = FakeClock()
+        cache = TTLCache(clock=clock)
+        cache.set("key", 1, ttl=2)
+        for ttl in (0, -1, float("inf"), float("nan")):
+            with self.subTest(ttl=ttl), self.assertRaises(ValueError):
+                cache.touch("key", ttl)
+        self.assertEqual(cache.get("key"), 1)
+        clock.advance(2)
+        self.assertIsNone(cache.get("key"))
+
     def test_hit_and_expiry(self):
         clock = FakeClock()
         cache = TTLCache(default_ttl=10, clock=clock)
