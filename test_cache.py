@@ -54,9 +54,46 @@ class TestTTLCache(unittest.TestCase):
         self.assertEqual(second, {"ok": True})
         self.assertEqual(calls, 1)
 
+    def test_missing_record_is_retried_without_positive_negative_ttl(self):
+        for options in ({}, {"negative_ttl": None}, {"negative_ttl": 0}, {"negative_ttl": -1}):
+            with self.subTest(options=options):
+                cache = TTLCache(clock=FakeClock())
+                loader = Mock(side_effect=[None, "created"])
+                self.assertIsNone(cache.get_or_load("key", loader, **options))
+                self.assertEqual(cache.stats()["size"], 0)
+                self.assertEqual(cache.get_or_load("key", loader, **options), "created")
+
+    def test_negative_entry_expires_independently_of_normal_ttl(self):
+        clock = FakeClock()
+        cache = TTLCache(clock=clock)
+        loader = Mock(side_effect=[None, 0, "updated"])
+
+        def read():
+            return cache.get_or_load("key", loader, ttl=10, negative_ttl=2)
+
+        self.assertIsNone(read())
+        clock.advance(1)
+        self.assertIsNone(cache.get("key", "missing"))
+        self.assertIsNone(read())
+        loader.assert_called_once_with()
+        clock.advance(1)
+        self.assertEqual(read(), 0)
+        clock.advance(9)
+        self.assertEqual(read(), 0)
+        clock.advance(1)
+        self.assertEqual(read(), "updated")
+        self.assertEqual(cache.stats()["expirations"], 2)
+
+    def test_negative_ttl_does_not_cache_loader_errors(self):
+        cache = TTLCache(clock=FakeClock())
+        loader = Mock(side_effect=[ValueError("offline"), "ok"])
+        with self.assertRaisesRegex(ValueError, "offline"):
+            cache.get_or_load("key", loader, negative_ttl=5)
+        self.assertEqual(cache.get_or_load("key", loader, negative_ttl=5), "ok")
+
     def test_concurrent_misses_share_result_or_failure(self):
-        for failure in (False, True):
-            with self.subTest(failure=failure):
+        for failure, negative_ttl in ((False, None), (False, 30), (True, 30)):
+            with self.subTest(failure=failure, negative_ttl=negative_ttl):
                 started = Event()
                 second_lookup = Event()
 
@@ -78,7 +115,7 @@ class TestTTLCache(unittest.TestCase):
 
                 loader = Mock(side_effect=load)
                 with ThreadPoolExecutor(max_workers=2) as pool:
-                    first = pool.submit(cache.get_or_load, "key", loader)
+                    first = pool.submit(cache.get_or_load, "key", loader, negative_ttl=negative_ttl)
                     self.assertTrue(started.wait(3))
                     second = pool.submit(cache.get_or_load, "key", loader)
                     for task in (first, second):
@@ -88,7 +125,7 @@ class TestTTLCache(unittest.TestCase):
                         else:
                             self.assertIsNone(task.result(timeout=3))
                 loader.assert_called_once_with()
-                expected = "retry" if failure else None
+                expected = "retry" if failure or negative_ttl is None else None
                 self.assertEqual(cache.get_or_load("key", lambda: "retry"), expected)
 
     def test_other_keys_can_load_while_one_loader_waits(self):
